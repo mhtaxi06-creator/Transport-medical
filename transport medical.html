@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cashback courses taxi</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<style>
+  body { font-family: sans-serif; max-width: 480px; margin: 0 auto; padding: 16px; background: #fff; color: #17222b; }
+  input, select, button { width: 100%; padding: 12px; margin: 6px 0; font-size: 16px; box-sizing: border-box; }
+  button { background: #0b5fa5; color: #fff; border: 0; border-radius: 8px; }
+  .gris { background: #667; }
+  .carte { background: #eef4f8; padding: 12px; border-radius: 8px; margin: 10px 0; }
+  .cache { display: none; }
+</style>
+</head>
+<body>
+<div id="connexion">
+  <h2>Connexion</h2>
+  <input id="email" type="email" placeholder="Email">
+  <input id="mdp" type="password" placeholder="Mot de passe (6 caractères minimum)">
+  <button onclick="seConnecter()">Se connecter</button>
+  <button class="gris" onclick="creerCompte()">Créer mon compte</button>
+  <p id="msg"></p>
+</div>
+
+<div id="appli" class="cache">
+  <div class="carte">Solde validé : <b id="solde">0</b> €<br>En attente : <b id="enAttente">0</b> €</div>
+  <h2>Nouvelle course</h2>
+  <input id="patient" placeholder="Nom du patient">
+  <input id="depart" placeholder="Adresse de départ" list="sug-depart" autocomplete="off" oninput="suggerer('depart')" onchange="calculerKm()">
+  <datalist id="sug-depart"></datalist>
+  <input id="arrivee" placeholder="Adresse d’arrivée" list="sug-arrivee" autocomplete="off" oninput="suggerer('arrivee')" onchange="calculerKm()">
+  <datalist id="sug-arrivee"></datalist>
+  <select id="typeCourse">
+    <option value="consultation">Consultation</option>
+    <option value="hdj">HDJ (chimio, radio, dialyse, hospitalisation)</option>
+  </select>
+  <input id="heure" type="datetime-local" oninput="maj()">
+  <input id="km" type="number" step="0.1" placeholder="Kilomètres (calculés automatiquement)" oninput="maj()">
+  <p id="msgKm" style="margin:0;font-size:14px"></p>
+  <div class="carte">Prix : <b id="prix">-</b> €<br>Votre commission : <b id="commission">-</b> €</div>
+  <button onclick="envoyerCourse()">Envoyer la course</button>
+  <button class="gris" onclick="seDeconnecter()">Se déconnecter</button>
+  <p id="msg2"></p>
+</div>
+
+<script>
+const sb = supabase.createClient('https://vwoqxlcsxuwsmphtxqsd.supabase.co', 'sb_publishable_1aM1uBjILMRIcEy9TOidEQ_itZID8JG');
+const NUMERO_WHATSAPP = '33674345252';
+const $ = id => document.getElementById(id);
+
+// Tarif Nice. Nuit (20h-8h) : +50 %
+function calculerPrix(km, heure) {
+  let prix = km <= 4 ? 28 : 13 + 15 + (km - 4) * 1.27;
+  const h = new Date(heure).getHours();
+  if (h >= 20 || h < 8) prix *= 1.5;
+  return Math.round(prix * 100) / 100;
+}
+function calculerCommission(km, prix) {
+  if (km <= 12) return 5;
+  if (km <= 30) return Math.round((5 + prix * 0.06) * 100) / 100;
+  return Math.round(prix * 0.15 * 100) / 100;
+}
+function maj() {
+  const km = parseFloat($('km').value), heure = $('heure').value;
+  const ok = km > 0 && heure;
+  const prix = ok ? calculerPrix(km, heure) : null;
+  $('prix').textContent = ok ? prix : '-';
+  $('commission').textContent = ok ? calculerCommission(km, prix) : '-';
+}
+
+// ---- Adresses et kilomètres (services gratuits : Nominatim + OSRM) ----
+const timers = {};
+const cache = {};
+const ZONE = '&countrycodes=fr&viewbox=6.6,44.4,7.75,43.45&bounded=1';
+function suggerer(champ) {
+  clearTimeout(timers[champ]);
+  const q = $(champ).value.trim();
+  if (q.length < 4) return;
+  timers[champ] = setTimeout(async () => {
+    try {
+      const r = await (await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5' + ZONE + '&q=' + encodeURIComponent(q))).json();
+      const dl = $('sug-' + champ);
+      dl.innerHTML = '';
+      r.forEach(x => { cache[x.display_name] = { lat: x.lat, lon: x.lon }; const o = document.createElement('option'); o.value = x.display_name; dl.appendChild(o); });
+      if (cache[$(champ).value]) calculerKm();
+    } catch (e) {}
+  }, 500);
+}
+async function trouver(champ) {
+  const v = $(champ).value.trim();
+  if (cache[v]) return cache[v];
+  const r = await (await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1' + ZONE + '&q=' + encodeURIComponent(v))).json();
+  return r[0] ? { lat: r[0].lat, lon: r[0].lon } : null;
+}
+async function calculerKm() {
+  if (!$('depart').value.trim() || !$('arrivee').value.trim()) return;
+  $('msgKm').textContent = 'Calcul des kilomètres…';
+  try {
+    const a = await trouver('depart'), b = await trouver('arrivee');
+    if (!a || !b) { $('msgKm').textContent = 'Adresse introuvable. Choisissez une adresse dans la liste, ou saisissez les km.'; return; }
+    const r = await (await fetch('https://router.project-osrm.org/route/v1/driving/' + a.lon + ',' + a.lat + ';' + b.lon + ',' + b.lat + '?overview=false')).json();
+    if (!r.routes || !r.routes[0]) { $('msgKm').textContent = 'Trajet introuvable. Saisissez les km.'; return; }
+    $('km').value = (r.routes[0].distance / 1000).toFixed(1);
+    $('msgKm').textContent = 'Distance calculée : ' + $('km').value + ' km';
+    maj();
+  } catch (e) { $('msgKm').textContent = 'Calcul impossible pour le moment. Saisissez les km.'; }
+}
+async function creerCompte() {
+  const { data, error } = await sb.auth.signUp({ email: $('email').value, password: $('mdp').value });
+  if (error) { $('msg').textContent = error.message; return; }
+  if (data.session) { afficher(); return; }
+  $('msg').textContent = 'Compte créé. Ouvrez l’email reçu pour confirmer, puis connectez-vous ici.';
+}
+async function seConnecter() {
+  const { error } = await sb.auth.signInWithPassword({ email: $('email').value, password: $('mdp').value });
+  if (error) { $('msg').textContent = error.message; return; }
+  afficher();
+}
+async function seDeconnecter() {
+  await sb.auth.signOut();
+  $('connexion').classList.remove('cache');
+  $('appli').classList.add('cache');
+}
+async function afficher() {
+  $('connexion').classList.add('cache');
+  $('appli').classList.remove('cache');
+  const { data: u } = await sb.auth.getUser();
+  const { data, error } = await sb.from('courses').select('commission, statut').eq('user_id', u.user.id);
+  if (error) { $('msg2').textContent = error.message; return; }
+  let valide = 0, attente = 0;
+  data.forEach(c => c.statut === 'validee' ? valide += Number(c.commission) : attente += Number(c.commission));
+  $('solde').textContent = valide.toFixed(2);
+  $('enAttente').textContent = attente.toFixed(2);
+}
+async function envoyerCourse() {
+  const patient = $('patient').value, depart = $('depart').value, arrivee = $('arrivee').value;
+  const type = $('typeCourse').value, heure = $('heure').value, km = parseFloat($('km').value);
+  if (!patient || !depart || !arrivee || !heure || !(km > 0)) { $('msg2').textContent = 'Remplissez tous les champs.'; return; }
+  const prix = calculerPrix(km, heure), commission = calculerCommission(km, prix);
+  const { data: u } = await sb.auth.getUser();
+  const { error } = await sb.from('courses').insert({ user_id: u.user.id, patient, depart, arrivee, type, heure, km, prix, commission });
+  if (error) { $('msg2').textContent = error.message; return; }
+  const texte = ['Nouvelle course', 'Patient : ' + patient, 'Départ : ' + depart, 'Arrivée : ' + arrivee,
+    'Type : ' + type, 'Heure : ' + heure.replace('T', ' '), 'Km : ' + km, 'Prix : ' + prix + ' €'].join('\n');
+  location.href = 'https://wa.me/' + NUMERO_WHATSAPP + '?text=' + encodeURIComponent(texte);
+}
+sb.auth.getSession().then(({ data }) => { if (data.session) afficher(); });
+</script>
+</body>
+</html>
