@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Validation des courses</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<style>
+  body { font-family: sans-serif; max-width: 480px; margin: 0 auto; padding: 16px; background: #fff; color: #17222b; }
+  input, button { width: 100%; padding: 12px; margin: 6px 0; font-size: 16px; box-sizing: border-box; }
+  button { background: #0b5fa5; color: #fff; border: 0; border-radius: 8px; }
+  .carte { background: #eef4f8; padding: 12px; border-radius: 8px; margin: 10px 0; white-space: pre-line; }
+  .cache { display: none; }
+</style>
+</head>
+<body>
+<div id="connexion">
+  <h2>Espace taxi</h2>
+  <input id="email" type="email" placeholder="Email">
+  <input id="mdp" type="password" placeholder="Mot de passe">
+  <button onclick="seConnecter()">Se connecter</button>
+</div>
+<div id="appli" class="cache">
+  <h2>À valider</h2>
+  <div id="liste"></div>
+  <h2>Cashback validé par infirmière</h2>
+  <div id="totaux"></div>
+  <button onclick="afficher()">Actualiser</button>
+</div>
+<p id="msg"></p>
+<script>
+const sb = supabase.createClient('https://vwoqxlcsxuwsmphtxqsd.supabase.co', 'sb_publishable_1aM1uBjILMRIcEy9TOidEQ_itZID8JG');
+const ADMIN = 'deksss91@gmail.com';
+const $ = id => document.getElementById(id);
+function carte(parent, texte) {
+  const d = document.createElement('div');
+  d.className = 'carte';
+  d.textContent = texte;
+  $(parent).appendChild(d);
+  return d;
+}
+async function seConnecter() {
+  const { error } = await sb.auth.signInWithPassword({ email: $('email').value, password: $('mdp').value });
+  if (error) { $('msg').textContent = error.message; return; }
+  afficher();
+}
+async function afficher() {
+  const { data: u } = await sb.auth.getUser();
+  if (!u.user || u.user.email !== ADMIN) { $('msg').textContent = 'Accès réservé.'; return; }
+  const { data, error } = await sb.from('courses').select('*').order('created_at', { ascending: false });
+  if (error) { $('msg').textContent = error.message; return; }
+  $('connexion').classList.add('cache');
+  $('appli').classList.remove('cache');
+  $('msg').textContent = '';
+  $('liste').innerHTML = '';
+  $('totaux').innerHTML = '';
+  const totaux = {};
+  data.forEach(c => {
+    if (c.statut === 'validee') {
+      const qui = c.email || c.user_id;
+      totaux[qui] = (totaux[qui] || 0) + Number(c.commission);
+      return;
+    }
+    const d = carte('liste', [c.email || '', 'Patient : ' + c.patient, c.depart + ' → ' + c.arrivee,
+      c.heure.replace('T', ' '), c.km + ' km, prix ' + c.prix + ' €, cashback ' + c.commission + ' €'].join('\n'));
+    const b = document.createElement('button');
+    b.textContent = 'Valider';
+    b.onclick = () => valider(c.id);
+    d.appendChild(b);
+  });
+  if (!$('liste').children.length) carte('liste', 'Rien à valider.');
+  Object.entries(totaux).forEach(([qui, t]) => carte('totaux', qui + ' : ' + t.toFixed(2) + ' €'));
+}
+async function valider(id) {
+  if (!window.confirm('Valider cette course ?')) return;
+  const { data, error } = await sb.from('courses').update({ statut: 'validee' }).eq('id', id).select();
+  if (error || !data.length) { $('msg').textContent = error ? error.message : 'Validation refusée.'; return; }
+  afficher();
+}
+sb.auth.getSession().then(({ data }) => { if (data.session) afficher(); });
+</script>
+</body>
+</html>
